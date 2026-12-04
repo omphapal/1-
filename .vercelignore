@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+backend/*.sqlite
+backend/*.sqlite-shm
+backend/*.sqlite-wal
+backend/data.json
+backend/*.pem

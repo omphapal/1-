@@ -1,47 +1,99 @@
-# ONEPERCENT OS — Frontend (v0.2.0)
+# ONEPERCENT OS
 
-React 19 + TypeScript + Vite + Three.js (R3F) + Motion + GSAP + Zustand + Tailwind 4. Works in browser-only demo mode or with the included Node.js API backend.
+A personal operating system built with React, TypeScript, Vite, and Node.js. The dashboard derives its figures from your workspace records. Write in the Journal, track tasks and habits, record focus sessions, and manage transactions.
 
-## What's new in 0.2.0
-- **Real numbers, no hard-coding** — every dashboard figure (focus time, tasks, habits, net cash flow, life balance, best focus window, timeline, cash-flow bars) is computed from your own records in `src/lib/stats.ts`.
-- **Focus timer survives reloads and background tabs** (wall-clock `endsAt`), logs finished sessions, updates the tab title, optional desktop notification.
-- **Working modules**: Tasks, Habits (14-day grid + streaks), Inbox (important / archive / delete / turn into task / search), Money (month picker, category breakdown, CSV export, delete), Focus (sessions + stats).
-- **Money in integer paise**, so totals never drift; amount input validated.
-- **Honest UI**: new workspaces start empty; dashboard metrics and notifications reflect your own records, with sample data available only when explicitly loaded.
-- **Performance**: Three.js scene lazy-loaded (separate chunk), paused when off-screen / tab hidden, still frame with reduced motion, 2D SVG fallback without WebGL or on error.
-- **Accessibility**: skip link, focus-visible rings, dialog roles + focus trap + Esc, keyboard nav in the command palette, aria labels/pressed states, reduced-motion CSS, larger minimum text size.
-- **PWA**: improved service worker (network-first pages, cache-first hashed assets, stale-while-revalidate rest); theme applied before first paint (no flash).
-- **Tests**: `npm test` (Vitest) covers date/format/stats helpers and sample-data sanity.
-- **Writing workspace**: Journal is a searchable notebook with an autosaving editor, live word/character counts, and per-note timestamps.
-- **Local API + SQLite database**: `npm run backend` starts a Node.js HTTP API backed by `backend/onepercent.sqlite`. Workspace records and notes persist across restarts; notes are stored in their own SQLite table.
+## Local development
 
-## Run
-```bash
-npm install
-npm run dev        # http://localhost:5173
-npm run typecheck && npm run lint && npm test && npm run build
-```
-Node 22.5+ (uses the built-in `node:sqlite` module).
-
-## Run with the backend
-Start the API and frontend in separate terminals:
+Requires Node.js 24.
 
 ```bash
-npm run backend    # http://localhost:3000/api/v1
-npm run dev        # http://localhost:5173
+npm ci
+npm run dev
 ```
 
-In the frontend terminal, set `VITE_APP_MODE=api` (PowerShell: `$env:VITE_APP_MODE='api'`) before `npm run dev`, or create a `.env.local` file with:
+By default, Vite runs the app in browser-only demo mode at `http://localhost:5173`. Data is stored in that browser. The demo starts empty; sample data can be loaded explicitly from the app.
+
+### Use the local Node.js + SQLite backend
+
+The local API stores workspace data in `backend/onepercent.sqlite`. It is separate from the TiDB database used by Vercel. The Vite development server proxies `/api` requests to the local API.
+
+Create a root `.env.local` file (ignored by Git) with:
 
 ```dotenv
 VITE_APP_MODE=api
-VITE_API_BASE_URL=http://localhost:3000/api/v1
+VITE_API_BASE_URL=
+ADMIN_EMAIL=you@example.com
+ADMIN_PASSWORD_HASH=replace-with-a-bcrypt-hash
+SESSION_SECRET=replace-with-a-random-secret-at-least-32-characters-long
 ```
 
-Restart Vite after changing the environment. The backend binds to `127.0.0.1` by default, allows the local Vite origin, and stores one shared local workspace without accounts or authentication. Do not expose it to a public network as-is. Set `CORS_ORIGINS` to a comma-separated origin allowlist if using another frontend origin. Existing `backend/data.json` data is imported into SQLite the first time the backend starts.
+Generate a password hash in an interactive terminal with `npm run auth:hash`, then set it as `ADMIN_PASSWORD_HASH`. Generate a session secret with:
 
-## Still preview-only
-Assistant, Calendar, Goals, Reports, Career, Freelance, Learning, Coding, GitHub, Knowledge, Content, Automation, People, Life admin and Settings are visual workspaces — no integrations are connected. Sample data can be loaded explicitly with `loadSample()`; `clearAll()` resets the workspace.
+```bash
+node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
+```
 
-## Next steps
-Settings page (name, clear/reset data, export/import JSON), Goals/Journal/Reports pages, router (`react-router`) for deep links, and user accounts for multi-user deployment.
+Start the backend and frontend in separate terminals:
+
+```bash
+npm run backend
+npm run dev
+```
+
+Sign in using the configured email and password. The backend imports an existing `backend/data.json` into SQLite when the database has no workspace yet. It binds to `127.0.0.1` by default; do not expose this local server publicly. Set `CORS_ORIGINS` to a comma-separated origin allowlist only if using a different local frontend origin.
+
+## Deploy to Vercel with TiDB Cloud
+
+The production app uses Vercel serverless API routes and TiDB Cloud for persistent workspace storage. It is a private, single-user app with no public registration. The local SQLite database is not used by production.
+
+1. Create a TiDB Cloud database and note its host, database name, user, and password. Use the CA certificate required by your TiDB cluster and enable TLS certificate verification.
+2. Link this repository to a Vercel project or import it through the Vercel dashboard. The included `vercel.json` builds the Vite app and serves the API routes.
+3. Add these environment variables in the Vercel project settings. Keep all values private and do not commit them:
+
+   | Variable | Value |
+   | --- | --- |
+   | `VITE_APP_MODE` | `api` |
+   | `TIDB_HOST` | TiDB cluster host |
+   | `TIDB_PORT` | `4000` unless your cluster specifies another port |
+   | `TIDB_USER` | TiDB username |
+   | `TIDB_PASSWORD` | TiDB password |
+   | `TIDB_DATABASE` | Database name |
+   | `TIDB_CA_CERT_BASE64` | Base64-encoded PEM CA certificate for your cluster |
+   | `ADMIN_EMAIL` | Email address allowed to sign in |
+   | `ADMIN_PASSWORD_HASH` | bcrypt hash generated by `npm run auth:hash` |
+   | `SESSION_SECRET` | Random secret of at least 32 characters |
+
+   For TiDB Cloud Starter/Essential clusters that use the included ISRG Root X1 certificate, PowerShell can encode it for the `TIDB_CA_CERT_BASE64` value:
+
+   ```powershell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("backend\isrgrootx1.pem"))
+   ```
+
+   Use the CA provided for your cluster if it differs; do not assume this certificate applies to every TiDB deployment.
+
+4. Set the variables for the Production environment (and Preview if desired), then redeploy. Vercel runs the database schema migrations automatically on the first API request.
+5. Visit the deployment URL and sign in with the configured email and password.
+
+Sessions use an HttpOnly, SameSite=Strict cookie with an eight-hour lifetime. The API limits repeated sign-in attempts. Never use a `VITE_` prefix for secrets; those values are embedded into the browser build.
+
+### Move existing local data to TiDB
+
+Back up the local database before migrating. Configure the TiDB connection variables in the shell running the migration script, then run:
+
+```bash
+npm run db:migrate:tidb
+```
+
+The script validates the workspace and refuses to replace an existing TiDB workspace unless `CONFIRM_OVERWRITE_TIDB_WORKSPACE=yes` is explicitly set. It does not delete or modify the local SQLite database.
+
+## Checks
+
+```bash
+npm run typecheck
+npm run lint
+npm test
+npm run test:backend
+npm run build
+```
+
+The broader Assistant, Calendar, Goals, Reports, Career, Freelance, Learning, Coding, GitHub, Knowledge, Content, Automation, People, Life admin, and Settings areas remain visual previews without external integrations.

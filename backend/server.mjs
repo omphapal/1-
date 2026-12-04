@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { clearSession, clientIpHash, createSession, readSession, verifyPassword } from '../api/_lib/auth.js';
 
 const backendDirectory = dirname(fileURLToPath(import.meta.url));
 const defaultDatabaseFile = resolve(backendDirectory, 'onepercent.sqlite');
@@ -74,12 +75,12 @@ function isAppData(value) {
       && typeof note.updatedAt === 'string');
 }
 
-async function readJson(request) {
+async function readJson(request, maxBytes = 2 * 1024 * 1024) {
   const chunks = [];
   let length = 0;
   for await (const chunk of request) {
     length += chunk.length;
-    if (length > 2 * 1024 * 1024) throw Object.assign(new Error('Request body exceeds the 2 MB limit.'), { statusCode: 413 });
+    if (length > maxBytes) throw Object.assign(new Error('Request body exceeds the allowed size.'), { statusCode: 413 });
     chunks.push(chunk);
   }
   try {
@@ -157,6 +158,11 @@ export async function createAppServer({ databaseFile = defaultDatabaseFile } = {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS login_attempts (
+      ip_hash TEXT PRIMARY KEY,
+      attempts INTEGER NOT NULL,
+      window_started_at INTEGER NOT NULL
+    );
   `);
   await loadLegacyData(database, databaseFile);
 
@@ -169,8 +175,9 @@ export async function createAppServer({ databaseFile = defaultDatabaseFile } = {
     if (origin) {
       response.setHeader('access-control-allow-origin', origin);
       response.setHeader('vary', 'Origin');
-      response.setHeader('access-control-allow-methods', 'GET, PUT, OPTIONS');
+      response.setHeader('access-control-allow-methods', 'GET, PUT, POST, OPTIONS');
       response.setHeader('access-control-allow-headers', 'content-type');
+      response.setHeader('access-control-allow-credentials', 'true');
     }
 
     if (request.method === 'OPTIONS') {
@@ -184,16 +191,107 @@ export async function createAppServer({ databaseFile = defaultDatabaseFile } = {
       sendJson(response, 200, { status: 'ok' });
       return;
     }
+
+    if (url.pathname === '/api/v1/session') {
+      if (request.method !== 'GET') {
+        response.setHeader('allow', 'GET');
+        sendJson(response, 405, { error: 'Method not allowed.' });
+        return;
+      }
+      try {
+        const session = await readSession(request);
+        sendJson(response, session ? 200 : 401, session ?? { error: 'Sign in required.' });
+      } catch (error) {
+        console.error('Session configuration error:', error);
+        sendJson(response, 500, { error: 'Authentication is not configured.' });
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/login') {
+      if (request.method !== 'POST') {
+        response.setHeader('allow', 'POST');
+        sendJson(response, 405, { error: 'Method not allowed.' });
+        return;
+      }
+      if (!origin || !allowedOrigins.has(origin)) {
+        sendJson(response, 403, { error: 'Request origin is not allowed.' });
+        return;
+      }
+      try {
+        const incoming = await readJson(request, 4096);
+        const ipHash = clientIpHash(request);
+        const now = Date.now();
+        database.prepare(`
+          INSERT INTO login_attempts (ip_hash, attempts, window_started_at) VALUES (?, 1, ?)
+          ON CONFLICT(ip_hash) DO UPDATE SET
+            attempts = CASE WHEN window_started_at <= excluded.window_started_at - 900000 THEN 1 ELSE attempts + 1 END,
+            window_started_at = CASE WHEN window_started_at <= excluded.window_started_at - 900000 THEN excluded.window_started_at ELSE window_started_at END
+        `).run(ipHash, now);
+        const attempt = database.prepare('SELECT attempts FROM login_attempts WHERE ip_hash = ?').get(ipHash);
+        if (attempt.attempts > 10) {
+          response.setHeader('retry-after', '900');
+          sendJson(response, 429, { error: 'Too many sign-in attempts. Try again in 15 minutes.' });
+          return;
+        }
+        const email = await verifyPassword(incoming?.email, incoming?.password);
+        if (!email) {
+          sendJson(response, 401, { error: 'Email or password is incorrect.' });
+          return;
+        }
+        database.prepare('DELETE FROM login_attempts WHERE ip_hash = ?').run(ipHash);
+        await createSession(response, email);
+        sendJson(response, 200, { email });
+      } catch (error) {
+        const statusCode = error && typeof error === 'object' && 'statusCode' in error && typeof error.statusCode === 'number' ? error.statusCode : 500;
+        if (statusCode === 500) console.error('Sign-in failed:', error);
+        sendJson(response, statusCode, { error: statusCode === 500 ? 'Sign-in is unavailable.' : error.message });
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/logout') {
+      if (request.method !== 'POST') {
+        response.setHeader('allow', 'POST');
+        sendJson(response, 405, { error: 'Method not allowed.' });
+        return;
+      }
+      if (!origin || !allowedOrigins.has(origin)) {
+        sendJson(response, 403, { error: 'Request origin is not allowed.' });
+        return;
+      }
+      clearSession(response);
+      sendJson(response, 200, { loggedOut: true });
+      return;
+    }
+
     if (url.pathname !== '/api/v1/data') {
       sendJson(response, 404, { error: 'Not found.' });
       return;
     }
+
+    try {
+      const session = await readSession(request);
+      if (!session) {
+        sendJson(response, 401, { error: 'Sign in required.' });
+        return;
+      }
+    } catch (error) {
+      console.error('Session verification failed:', error);
+      sendJson(response, 500, { error: 'Authentication is not configured.' });
+      return;
+    }
+
     if (request.method === 'GET') {
       sendJson(response, 200, loadWorkspace(database));
       return;
     }
     if (request.method !== 'PUT') {
       sendJson(response, 405, { error: 'Method not allowed.' });
+      return;
+    }
+    if (!origin || !allowedOrigins.has(origin)) {
+      sendJson(response, 403, { error: 'Request origin is not allowed.' });
       return;
     }
 

@@ -6,7 +6,7 @@ import {
   HeartPulse, Inbox, LayoutDashboard, Lightbulb, ListChecks, MessageSquareText, MoreHorizontal, Plus, Search, Settings,
   Sparkles, Target, Timer, TrendingUp, Wallet, X, Zap, BookMarked,
   Briefcase, CalendarCheck, ClipboardList, Download, ExternalLink, Flag, GraduationCap, Handshake, Layers3, Moon, Play, Pause, RotateCcw, ShieldCheck, SlidersHorizontal, Smile, Sun, Users,
-  Video, WandSparkles, Workflow, CircleDollarSign, Code, Trash2, type LucideIcon,
+  Video, WandSparkles, Workflow, CircleDollarSign, Code, LogOut, Trash2, type LucideIcon,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import gsap from 'gsap';
@@ -18,7 +18,7 @@ import type { InboxType, LifeArea, Task } from './store';
 import { addDays, dayKey, friendlyDay, lastNDays, monthShort, parseDayKey, weekdayShort } from './lib/date';
 import { formatClock, formatClockTime, formatCompactMoney, formatDuration, formatMoney, formatRelative, percentChange, rupeesToMinor } from './lib/format';
 import { downloadFile, useNow } from './lib/hooks';
-import { apiEnabled, loadWorkspace, saveWorkspace } from './lib/api';
+import { apiEnabled, checkSession, loadWorkspace, login, logout, saveWorkspace, UnauthorizedError } from './lib/api';
 import {
   areaScores, bestFocusWindow, focusMinutesOn, focusSeries, habitRateSeries, habitStreak, monthTotals, monthlySeries,
   sessionsOn, spendingByCategory, tasksCompletedOn, tasksForDay, toCsv,
@@ -127,7 +127,7 @@ function Sidebar({ active, onNavigate, collapsed, setCollapsed }: { active: stri
   );
 }
 
-function Topbar({ onCommand, onQuickAdd, onNotifications, dark, setDark, title, syncStatus }: { onCommand: () => void; onQuickAdd: () => void; onNotifications: () => void; dark: boolean; setDark: (value: boolean) => void; title: string; syncStatus: SyncStatus }) {
+function Topbar({ onCommand, onQuickAdd, onNotifications, onLogout, dark, setDark, title, syncStatus }: { onCommand: () => void; onQuickAdd: () => void; onNotifications: () => void; onLogout: () => void; dark: boolean; setDark: (value: boolean) => void; title: string; syncStatus: SyncStatus }) {
   const isSample = useAppStore((s) => s.isSample);
   const unread = useNotifications().length;
   const statusLabel = syncStatus === 'connected' ? 'API CONNECTED' : syncStatus === 'saving' ? 'SAVING' : syncStatus === 'error' ? 'SYNC ERROR' : 'SAVED LOCALLY';
@@ -138,6 +138,7 @@ function Topbar({ onCommand, onQuickAdd, onNotifications, dark, setDark, title, 
         <button className="search-trigger" onClick={onCommand} aria-label="Open command palette"><Search size={15}/><span>Search anything...</span><kbd>CTRL K</kbd></button>
         <button className="icon-button theme-toggle" onClick={() => setDark(!dark)} aria-label={`Switch to ${dark ? "light" : "dark"} theme`}>{dark ? <Sun size={17}/> : <Moon size={17}/>}</button>
         <button className="icon-button notification-button" onClick={onNotifications} aria-label={`Notifications${unread ? ` (${unread})` : ''}`}><Bell size={17}/>{unread > 0 && <i/>}</button>
+        {apiEnabled && <button className="icon-button" onClick={onLogout} aria-label="Sign out" title="Sign out"><LogOut size={16}/></button>}
         <button className="top-add" onClick={onQuickAdd}><Plus size={16}/><span>Quick add</span></button>
       </div>
     </header>
@@ -865,6 +866,45 @@ function useTimerEngine() {
   return toast;
 }
 
+function LoginPage({ onLogin }: { onLogin: (email: string, password: string) => Promise<void> }) {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      await onLogin(email, password);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Sign-in failed. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <main className="login-shell">
+    <div className="login-decoration login-decoration-one"/>
+    <div className="login-decoration login-decoration-two"/>
+    <section className="login-card panel">
+      <div className="login-brand"><span className="brand-mark"><span>1</span><i/></span><span>ONEPERCENT <i>PRIVATE WORKSPACE</i></span></div>
+      <div className="login-kicker"><span className="eyebrow-line"/> YOUR SPACE, KEPT PRIVATE</div>
+      <h1>Welcome<br/><em>back.</em></h1>
+      <p className="login-description">Sign in to open your personal workspace.</p>
+      <form className="login-form" onSubmit={(event) => void submit(event)}>
+        <label>Email address<input autoComplete="username" type="email" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com"/></label>
+        <label>Password<input autoComplete="current-password" type="password" required maxLength={1024} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Your password"/></label>
+        {error && <div className="login-error" role="alert">{error}</div>}
+        <button className="primary-button login-submit" type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <ArrowRight size={15}/></button>
+      </form>
+      <div className="login-foot"><ShieldCheck size={14}/> Single-user access · Encrypted session</div>
+    </section>
+    <div className="login-caption">ONEPERCENT OS <i>✳</i> BUILT FOR YOUR NEXT 1%</div>
+  </main>;
+}
+
 export default function App() {
   const [activePage, setActivePage] = useState('Today');
   const [commandOpen, setCommandOpen] = useState(false);
@@ -879,6 +919,7 @@ export default function App() {
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(apiEnabled ? 'loading' : 'local');
   const [syncError, setSyncError] = useState('');
   const [apiLoaded, setApiLoaded] = useState(!apiEnabled);
+  const [authStatus, setAuthStatus] = useState<'checking' | 'authenticated' | 'unauthenticated'>(apiEnabled ? 'checking' : 'authenticated');
   const retrySync = useRef<() => void>(() => {});
 
   useEffect(() => { document.documentElement.dataset.theme = dark ? 'dark' : 'light'; }, [dark]);
@@ -886,10 +927,35 @@ export default function App() {
   useEffect(() => {
     if (!apiEnabled) return;
     let active = true;
+
+    void checkSession().then(async (authenticated) => {
+      if (!active) return;
+      if (!authenticated) {
+        setAuthStatus('unauthenticated');
+        return;
+      }
+      const workspace = await loadWorkspace();
+      if (!active) return;
+      useAppStore.setState(workspace);
+      setApiLoaded(true);
+      setSyncStatus('connected');
+      setSyncError('');
+      setAuthStatus('authenticated');
+    }).catch((error: unknown) => {
+      if (!active) return;
+      setSyncStatus('error');
+      setSyncError(error instanceof Error ? error.message : 'Workspace could not be loaded.');
+    });
+
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!apiEnabled || authStatus !== 'authenticated' || !apiLoaded) return;
+    let active = true;
     let queue = Promise.resolve();
     let version = 0;
     let saveTimeout = 0;
-    let unsubscribe: (() => void) | undefined;
 
     const saveCurrentWorkspace = () => {
       const state = useAppStore.getState();
@@ -912,6 +978,11 @@ export default function App() {
         }
       }).catch((error: unknown) => {
         if (active && requestVersion === version) {
+          if (error instanceof UnauthorizedError) {
+            setApiLoaded(false);
+            setAuthStatus('unauthenticated');
+            return;
+          }
           setSyncStatus('error');
           setSyncError(error instanceof Error ? error.message : 'Workspace could not be saved.');
         }
@@ -919,28 +990,18 @@ export default function App() {
     };
     retrySync.current = saveCurrentWorkspace;
 
-    void loadWorkspace().then((workspace) => {
-      if (!active) return;
-      useAppStore.setState(workspace);
-      setApiLoaded(true);
-      setSyncStatus('connected');
-      unsubscribe = useAppStore.subscribe(() => {
-        window.clearTimeout(saveTimeout);
-        saveTimeout = window.setTimeout(saveCurrentWorkspace, 350);
-      });
-    }).catch((error: unknown) => {
-      if (!active) return;
-      setSyncStatus('error');
-      setSyncError(error instanceof Error ? error.message : 'Workspace could not be loaded.');
+    const unsubscribe = useAppStore.subscribe(() => {
+      window.clearTimeout(saveTimeout);
+      saveTimeout = window.setTimeout(saveCurrentWorkspace, 350);
     });
 
     return () => {
       active = false;
       window.clearTimeout(saveTimeout);
-      unsubscribe?.();
+      unsubscribe();
       retrySync.current = () => {};
     };
-  }, []);
+  }, [authStatus, apiLoaded]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -962,6 +1023,30 @@ export default function App() {
   const closeQuick = useCallback(() => setQuickOpen(false), []);
   const closeNotifications = useCallback(() => setNotificationsOpen(false), []);
   const navigate = useCallback((page: string) => { setActivePage(page); window.scrollTo({ top: 0 }); }, []);
+  const handleLogin = useCallback(async (email: string, password: string) => {
+    await login(email, password);
+    const workspace = await loadWorkspace();
+    useAppStore.setState(workspace);
+    setApiLoaded(true);
+    setSyncStatus('connected');
+    setSyncError('');
+    setAuthStatus('authenticated');
+  }, []);
+  const handleLogout = useCallback(async () => {
+    try {
+      await logout();
+      setApiLoaded(false);
+      setAuthStatus('unauthenticated');
+      setSyncStatus('loading');
+    } catch (error) {
+      setSyncStatus('error');
+      setSyncError(error instanceof Error ? error.message : 'Could not sign out.');
+    }
+  }, []);
+
+  if (apiEnabled && authStatus === 'unauthenticated') {
+    return <div className={`app-shell ${dark ? 'theme-dark' : 'theme-light'}`}><LoginPage onLogin={handleLogin}/></div>;
+  }
 
   if (apiEnabled && !apiLoaded) {
     return <div className={`app-shell ${dark ? 'theme-dark' : 'theme-light'}`}>
@@ -981,7 +1066,7 @@ export default function App() {
     <div className="ambient-background"><div className="ambient-blob blob-one"/><div className="ambient-blob blob-two"/><div className="ambient-grid"/></div>
     <Sidebar active={activePage} onNavigate={navigate} collapsed={collapsed} setCollapsed={setCollapsed}/>
     <main className="main-shell" id="main">
-      <Topbar title={activePage} onCommand={() => setCommandOpen(true)} onQuickAdd={() => setQuickOpen(true)} onNotifications={() => setNotificationsOpen(true)} dark={dark} setDark={setDark} syncStatus={syncStatus}/>
+      <Topbar title={activePage} onCommand={() => setCommandOpen(true)} onQuickAdd={() => setQuickOpen(true)} onNotifications={() => setNotificationsOpen(true)} onLogout={() => void handleLogout()} dark={dark} setDark={setDark} syncStatus={syncStatus}/>
       {syncStatus === 'error' && <div className="sync-error" role="alert"><span>Could not save your latest changes: {syncError}</span><button className="text-button" onClick={() => retrySync.current()}>Retry sync</button></div>}
       <AnimatePresence mode="wait">
         <motion.div key={activePage} className="route-view" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }} transition={{ duration: 0.22, ease: 'easeOut' }}>

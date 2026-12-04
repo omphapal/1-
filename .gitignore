@@ -8,3 +8,6 @@ backend/*.sqlite-shm
 backend/*.sqlite-wal
 *.tsbuildinfo
 .DS_Store
+.env
+.env.*
+!.env.example
